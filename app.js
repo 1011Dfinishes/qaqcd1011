@@ -544,7 +544,7 @@ function scrollToEl(id) {
 }
 
 // ---------------------------------------------------------------- drawing
-let renderTimer = 0;
+let renderTimer = 0, pressing = false;
 function scheduleRender() { clearTimeout(renderTimer); renderTimer = setTimeout(render, 60); }
 
 // someone is in the middle of typing or picking a date: don't redraw under their fingers
@@ -552,7 +552,13 @@ function typing() {
   const a = document.activeElement;
   return !!(a && view.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) || (curRoute.view === 'sign' && S.signDirty);      // or signing
 }
-document.addEventListener('focusout', () => setTimeout(() => { if (S.stale && !typing()) render(); }, 60));
+// A redraw put off while typing happens once the box is left, but never between pressing and letting go of a
+// button: that would swap the button out from under the finger (or mouse) and the tap would do nothing.
+const catchUp = () => { if (S.stale && !typing() && !pressing) render(); };
+document.addEventListener('pointerdown', () => { pressing = true; }, true);
+['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, () => { pressing = false; setTimeout(catchUp, 150); }, true));
+window.addEventListener('blur', () => { pressing = false; });
+document.addEventListener('focusout', () => setTimeout(catchUp, 60));
 
 function render(opts) {
   clearTimeout(renderTimer);
@@ -567,7 +573,7 @@ function render(opts) {
     view.innerHTML = S.failed ? '<div class="empty">Can’t reach the server right now.<br>Check your signal and try again.<button type="button" class="btn" data-act="retry">Try again</button></div>' : '<div class="empty">Loading…</div>';
     return;
   }
-  if (typing() && !(opts && opts.force)) { S.stale = true; return; }
+  if ((typing() || pressing) && !(opts && opts.force)) { S.stale = true; return; }
   S.stale = false;
   const y = window.scrollY;
   view.style.setProperty('--nw', QL().list.length > 99 ? '35px' : '27px');      // room for three-digit item numbers
@@ -894,9 +900,11 @@ function stripOf(list, kinds) {
 // the tiles on the details page: all of the item's photos, or only the "before" or only the "after" ones
 function photoTiles(f, u, qid, kind, noAdd) {
   const list = photosOf(f, u, qid).filter(p => !kind || p.after === (kind === 'after'));
-  let h = list.map(p => '<button type="button" class="ptile" data-act="viewph" data-id="' + esc(p.id) + '"><img crossorigin="anonymous" src="' + esc(p.src) + '" alt="Photo"' + (p.full ? ' data-full="' + esc(p.full) + '"' : '') + '>' +
-    (p.pending ? '<span class="badge">' + (p.pending === 'queued' ? 'Waiting for signal' : 'Uploading…') + '</span>' : p.taken ? '<span class="ptm">' + esc(fmtShortStamp(p.taken)) + '</span>' : '') + '</button>').join('');
-  if (list.length < PHOTO_MAX && !noAdd) h += '<button type="button" class="ptile add" data-act="addph"' + (kind === 'after' ? ' data-after="1"' : '') + '>' + CAM_SVG + '<span>' + (kind === 'after' ? 'Add after photo' : 'Add photo') + '</span></button>';
+  // the date goes under the tile, so it never sits on top of the date stamped on the photo itself
+  let h = list.map(p => '<div class="ptw"><button type="button" class="ptile" data-act="viewph" data-id="' + esc(p.id) + '"><img crossorigin="anonymous" src="' + esc(p.src) + '" alt="Photo"' + (p.full ? ' data-full="' + esc(p.full) + '"' : '') + '>' +
+    (p.pending ? '<span class="badge">' + (p.pending === 'queued' ? 'Waiting for signal' : 'Uploading…') + '</span>' : '') + '</button>' +
+    (!p.pending && p.taken ? '<span class="ptc">' + esc(fmtShortStamp(p.taken)) + '</span>' : '') + '</div>').join('');
+  if (list.length < PHOTO_MAX && !noAdd) h += '<div class="ptw"><button type="button" class="ptile add" data-act="addph"' + (kind === 'after' ? ' data-after="1"' : '') + '>' + CAM_SVG + '<span>' + (kind === 'after' ? 'Add after photo' : 'Add photo') + '</span></button></div>';
   return h;
 }
 // redraw just the photo tiles (works even while a text box has the cursor)
@@ -2151,7 +2159,8 @@ async function start() {
     live.kick(); flush(); flushPhotos(); checkVersion();
   });
   const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
-  if (!standalone && /iPhone|iPad/.test(navigator.userAgent) && store.get('dq_a2hs', 0) !== 1) {
+  const iPad = /iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);    // iPads say "Mac" in Safari
+  if (!standalone && (/iPhone/.test(navigator.userAgent) || iPad) && store.get('dq_a2hs', 0) !== 1) {
     const b = $('#a2hs'); b.classList.add('on'); document.body.classList.add('a2hs-on');
     b.querySelector('button').onclick = () => { b.classList.remove('on'); document.body.classList.remove('a2hs-on'); store.set('dq_a2hs', 1); };
   }
