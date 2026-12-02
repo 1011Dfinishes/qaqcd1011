@@ -175,10 +175,7 @@ class PdfDoc {
     let x = 'xref\n0 ' + (n + 1) + '\n0000000000 65535 f \n';
     for (let i = 1; i <= n; i++) x += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
     put(x + 'trailer\n<< /Size ' + (n + 1) + ' /Root ' + catalog + ' 0 R /Info ' + info + ' 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
-    const out = new Uint8Array(pos);
-    let off = 0;
-    for (const c of chunks) { out.set(c, off); off += c.length; }
-    return out;
+    return new Blob(chunks, { type: 'application/pdf' });     // no second copy of a big file in memory
   }
 }
 
@@ -534,11 +531,17 @@ function drawSignatures(p, y, sigs) {
   });
 }
 
-// adds a unit's images to the document and returns the unit with img fields filled
+// adds a unit's images to the document and returns a copy of the unit with img fields filled
+// (the unit itself is left as it was, so the same photos can go into a second, smaller PDF)
 function withImages(doc, u) {
-  u.defs.concat(u.proofs || []).forEach(d => d.photos.forEach(ph => { ph.img = ph.jpeg ? doc.addJpeg(ph.jpeg) : null; ph.jpeg = null; }));
-  Object.keys(u.sigs || {}).forEach(r => { const s = u.sigs[r]; s.img = s.jpeg ? doc.addJpeg(s.jpeg) : null; s.jpeg = null; });
-  return u;
+  const add = ph => {
+    const img = ph.jpeg ? doc.addJpeg(ph.jpeg) : null;
+    return Object.assign({}, ph, { img, w: ph.w || (img ? img.w : 0), h: ph.h || (img ? img.h : 0), jpeg: null, src: null });
+  };
+  const items = list => (list || []).map(d => Object.assign({}, d, { photos: d.photos.map(add) }));
+  const sigs = {};
+  Object.keys(u.sigs || {}).forEach(r => { sigs[r] = add(u.sigs[r]); });
+  return Object.assign({}, u, { defs: items(u.defs), proofs: items(u.proofs), sigs });
 }
 
 function buildUnitPdf(u, letterheadJpeg, title, exported) {
