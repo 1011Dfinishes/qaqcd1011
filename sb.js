@@ -238,7 +238,7 @@ class Live {
       this.hb = setInterval(() => {
         if (Date.now() - this.seen > 70000) { this.drop(); return; }       // the server went quiet: start over
         this.send('phoenix', 'heartbeat', {});
-      }, 20000);
+      }, 25000);                                                          // same as Supabase's own app library
     };
     ws.onmessage = (m) => {
       this.seen = Date.now();

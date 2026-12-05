@@ -238,7 +238,7 @@ function putAnswer(r) {
     fixed_by: r.fixed_by || '', fixed_on: r.fixed_on || null, verified_on: r.verified_on || null, t, s: S.seq + 1 };
   if (old && old.t === t && sameFields(old, row, A_KEYS)) return 0;
   S.ans[k] = row;
-  return 1;
+  return old && sameFields(old, row, A_KEYS) ? 1 : 2;          // 1: only saved again, nothing on screen changes
 }
 function putUnit(r) {
   const k = ukey(r.floor, r.unit), t = tsMs(r.updated_at), old = S.units[k];
@@ -246,7 +246,7 @@ function putUnit(r) {
   const row = { floor: r.floor, unit: r.unit, inspected_on: r.inspected_on || null, inspected_by: r.inspected_by || '', comments: r.comments || '', t, s: S.seq + 1 };
   if (old && old.t === t && sameFields(old, row, U_KEYS)) return 0;
   S.units[k] = row;
-  return 1;
+  return old && sameFields(old, row, U_KEYS) ? 1 : 2;
 }
 function putQuestion(r) {
   const t = tsMs(r.updated_at), old = S.q[r.id];
@@ -290,15 +290,23 @@ function onLiveChange(table, d) {
     else if (table === 'roughin_photos' && o.id != null) { delete S.photos[o.id]; S.dead['ph|' + o.id] = S.seq + 1; res = 1; }
     else if (table === 'roughin_signatures' && o.floor != null && o.unit != null && o.role) { const k = skey(o.floor, o.unit, o.role); delete S.sigs[k]; S.dead['sg|' + k] = S.seq + 1; res = 1; }
   } else if (d.record) {
+    const r = d.record, isA = table === 'roughin_answers', isU = table === 'roughin_units';
+    const shown = () => (isA ? ansRow(r.floor, r.unit, r.question_id) : unitRow(r.floor, r.unit));
+    const before = isA || isU ? shown() : null;
     if (table === 'roughin_answers') res = putAnswer(d.record);
     else if (table === 'roughin_units') res = putUnit(d.record);
     else if (table === 'roughin_questions') res = putQuestion(d.record);
     else if (table === 'roughin_project') { res = putProject(d.record); if (res > 0) showAddress(); }
     else if (table === 'roughin_photos') res = putPhoto(d.record);
     else if (table === 'roughin_signatures') res = putSig(d.record);
+    if (res > 0 && before) { const now = shown(); if (now && sameFields(before, now, isA ? A_KEYS : U_KEYS)) res = 1; else res = 2; }
   }
   if (res === undefined) { scheduleRefresh(); return; }                  // a message we can't read: fetch a fresh copy instead
-  if (res > 0) { applied(); scheduleRender(); if (table === 'roughin_photos') refreshPhotos(); }
+  if (res > 0) {
+    applied();
+    if (!(res === 1 && (table === 'roughin_answers' || table === 'roughin_units'))) scheduleRender();     // no redraw when the page would look the same
+    if (table === 'roughin_photos') refreshPhotos();
+  }
   else if (res < 0) scheduleCheck();                                     // older than what we have: make sure we are in step
 }
 
@@ -411,6 +419,7 @@ async function checkVersion() {
 }
 
 function setNet(ok) {
+  if (ok && S.netDown) photoRetryAt = 0;                   // signal is back: photos can try again at the next check
   if (S.netDown === !ok) return;
   S.netDown = !ok;
   scheduleRender();
@@ -436,7 +445,7 @@ async function flush() {
   if (flushing) { flushAgain = true; return; }
   if (!S.editor || !sb.session || !pendingCount()) return;
   flushing = true;
-  let size = 200, lost = 0, hadDown = S.netDown;
+  let size = 200, lost = 0, hadDown = S.netDown, changed = false;
   try {
     for (let round = 0; round < 400 && pendingCount(); round++) {
       // rows in one request must all carry the same columns, so group by table and by which fields changed
@@ -457,9 +466,12 @@ async function flush() {
         continue;
       }
       setNet(true);
+      const shown = r => (isA ? ansRow(r.floor, r.unit, r.question_id) : unitRow(r.floor, r.unit));
+      const before = (back || []).map(shown);              // what the page shows now, waiting changes included
       (back || []).forEach(r => (isA ? putAnswer(r) : putUnit(r)));
       applied();
       sent.forEach(x => { const e = S.out[x.key]; if (e && e.v === x.v) delete S.out[x.key]; });
+      (back || []).forEach((r, i) => { const now = shown(r); if (!now || !before[i] || !sameFields(before[i], now, isA ? A_KEYS : U_KEYS)) changed = true; });
       saveOut();
     }
   } finally {
@@ -467,7 +479,9 @@ async function flush() {
   }
   if (lost) toast(plural(lost, 'change', 'changes') + ' couldn’t be saved.', 4200);
   if (S.netDown && !hadDown && pendingCount()) toast('No signal. Your changes are saved on this phone and upload when you have signal.', 4200);
-  scheduleRender();
+  // The page already shows these changes. Redraw only if the server's copy differs, something was lost, or the
+  // "saved on this phone" note changed: a full redraw after every tap costs battery for nothing.
+  if (changed || lost || pendingNote() !== S.noteShown) scheduleRender();
   if (flushAgain) { flushAgain = false; flush(); }
 }
 
@@ -575,6 +589,7 @@ function render(opts) {
   }
   if ((typing() || pressing) && !(opts && opts.force)) { S.stale = true; return; }
   S.stale = false;
+  S.noteShown = pendingNote();                              // the "saved on this phone" note as drawn now
   const y = window.scrollY;
   view.style.setProperty('--nw', QL().list.length > 99 ? '35px' : '27px');      // room for three-digit item numbers
   view.innerHTML = VIEWS[r.view](r);
@@ -1082,7 +1097,7 @@ async function handleFiles(f, u, qid, files, how, after) {
     added++;
     render(); refreshPhotos();
   }
-  flushPhotos();
+  flushPhotos(true);
   return added;
 }
 
@@ -1132,21 +1147,28 @@ const Queue = {
 };
 
 const MEM = {};                                           // this session's photos, in case the phone's storage can't be used
-let photoBusy = false, photoAgain = false;
-async function flushPhotos() {
-  if (photoBusy) { photoAgain = true; return; }
+let photoBusy = false, photoAgain = 0;
+// After a failed upload the next try waits longer each time (about 30 s, 1, 2, 4, then every 5 minutes), so a weak
+// signal on site isn't hit with a big upload every 30 seconds. A new photo, signal coming back, or opening the app
+// tries straight away (force).
+let photoFails = 0, photoRetryAt = 0;
+async function flushPhotos(force) {
+  if (photoBusy) { photoAgain = Math.max(photoAgain, force ? 2 : 1); return; }
   if (!S.editor || !sb.session) return;
+  if (!force && Date.now() < photoRetryAt) return;
   photoBusy = true;
-  let lost = false;
+  let lost = false, tried = false;
   try {
     let recs = [];
     try { recs = (await Queue.all()) || []; } catch (e) { recs = []; }
     Object.keys(MEM).forEach(id => { if (!recs.some(r => r.id === id)) recs.push(MEM[id]); });
     for (const rec of recs) {
       if (!S.pend[rec.id]) continue;                       // taken back while waiting
+      tried = true;
       setPending(rec, 'uploading'); refreshPhotos(); scheduleRender();
       try {
         await uploadRec(rec);
+        photoFails = 0; photoRetryAt = 0;
         const pn = S.pend[rec.id];
         if (pn) { S.blob[rec.path] = pn.url; delete S.pend[rec.id]; bump(); }      // keep showing the copy we already have
         delete MEM[rec.id];
@@ -1154,8 +1176,10 @@ async function flushPhotos() {
         setNet(true);
       } catch (e) {
         if (isNetworkError(e)) {
+          const knew = S.netDown;
           setPending(rec, 'queued'); setNet(false);
-          toast('No signal. The photo is saved on this phone and uploads when you have signal.', 4200);
+          if (force || !knew) toast('No signal. The photo is saved on this phone and uploads when you have signal.', 4200);
+          photoFails++; photoRetryAt = Date.now() + Math.min(295000, 30000 * 2 ** (photoFails - 1) - 5000);
           break;
         }
         if (e.status === 401 || e.status === 403 || e.code === '42501') { setPending(rec, 'queued'); lost = true; break; }
@@ -1169,16 +1193,16 @@ async function flushPhotos() {
     }
   } catch (e) { /* the phone’s storage is unavailable */ }
   photoBusy = false;
-  refreshPhotos(); scheduleRender();
+  if (tried) { refreshPhotos(); scheduleRender(); }        // nothing was waiting: nothing to redraw
   if (lost) { await lostAccess(); return; }
-  if (photoAgain) { photoAgain = false; flushPhotos(); }
+  if (photoAgain) { const f = photoAgain === 2; photoAgain = 0; flushPhotos(f); }
 }
 
 // when the app opens: show the photos that were still waiting, then try to send them
 async function restorePhotos() {
   try { (await Queue.all()).forEach(rec => setPending(rec, 'queued')); } catch (e) { /* no storage */ }
   refreshPhotos(); scheduleRender();
-  flushPhotos();
+  flushPhotos(true);
 }
 
 // ---------------------------------------------------------------- Fix & Verify
@@ -2070,7 +2094,7 @@ async function submitForm(e) {
     S.guest = false;
     await enterApp();
     toast('✓ Signed in as editor');
-    flush(); flushPhotos();
+    flush(); flushPhotos(true);
   } catch (ex) {
     if (sb.session) await sb.signOut();
     S.editor = false;
@@ -2151,12 +2175,12 @@ async function start() {
     if (!S.live || ticks % 10 === 0) checkVersion();                 // every 30 s while not live, every 5 minutes otherwise
     if (S.day !== todayISO()) { S.day = todayISO(); bump(); scheduleRender(); }     // a new day can make an error overdue
   }, 30000);
-  window.addEventListener('online', () => { live.kick(); flush(); flushPhotos(); checkVersion(); });
+  window.addEventListener('online', () => { live.kick(); flush(); flushPhotos(true); checkVersion(); });
   window.addEventListener('offline', () => scheduleRender());
   window.addEventListener('pagehide', saveCache);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { saveCache(); return; }
-    live.kick(); flush(); flushPhotos(); checkVersion();
+    live.kick(); flush(); flushPhotos(true); checkVersion();
   });
   const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   const iPad = /iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);    // iPads say "Mac" in Safari
